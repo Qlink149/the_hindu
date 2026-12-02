@@ -1,6 +1,7 @@
 import csv
 import io
 import logging
+import re
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -21,8 +22,8 @@ from ...models.campaign import (
     LeadUploadHistoryEntry,
     TestCallRequest,
 )
-from ...services.campaign_service import CampaignService
-from ...services.bolna_agents import list_bolna_agents
+from ...services.campaign_service import CampaignService, TestCallError
+from ...services.calling_agents import list_calling_agents
 from ...utils.bolna_disposition import extract_bolna_disposition
 
 logger = logging.getLogger(__name__)
@@ -71,7 +72,7 @@ async def get_current_campaign(
     agent_id = str(doc.get("agent_id") or "").strip()
     if agent_id:
         try:
-            agents = await list_bolna_agents()
+            agents = await list_calling_agents()
             match = next((a for a in agents if a.get("id") == agent_id), None)
             live_name = str((match or {}).get("name") or "").strip()
             if live_name and live_name != str(doc.get("agent_name") or "").strip():
@@ -82,7 +83,7 @@ async def get_current_campaign(
                 doc["agent_name"] = live_name
                 doc["agent"] = live_name
         except Exception:
-            logger.exception("get_current_campaign: failed to refresh Bolna agent name")
+            logger.exception("get_current_campaign: failed to refresh agent name")
 
     return service.build_current_response(doc, live_override=live_override)
 
@@ -94,9 +95,7 @@ async def set_current_campaign_agent(
 ):
     service = CampaignService(db)
     try:
-        from ...services.bolna_agents import list_bolna_agents
-
-        agents = await list_bolna_agents()
+        agents = await list_calling_agents()
         match = next((a for a in agents if a.get("id") == payload.agent_id.strip()), None)
         if not match:
             raise HTTPException(status_code=400, detail="Unknown calling agent")
@@ -118,10 +117,13 @@ async def place_test_call(
     payload: TestCallRequest,
     db=Depends(get_db),
 ):
-    """Place one outbound Bolna call. agent_id chooses which Hindu agent dials."""
+    """Place one outbound call on the active calling engine. agent_id chooses which agent dials."""
     service = CampaignService(db)
     try:
         return await service.place_test_call(payload.phone, agent_id=payload.agent_id or "")
+    except TestCallError as e:
+        detail = re.sub(r"\bvaanii\b", "Calling Engine", str(e), flags=re.IGNORECASE)
+        raise HTTPException(status_code=502, detail=detail or "Calling Engine rejected the call.")
     except ValueError as e:
         code = str(e)
         if code == "calling_engine_not_configured":
@@ -134,7 +136,7 @@ async def place_test_call(
             detail = code.split(":", 1)[1].strip() if code.startswith("bolna_rejected:") else ""
             raise HTTPException(
                 status_code=502,
-                detail=detail or "Bolna rejected the call. Check agent, wallet, and number.",
+                detail=detail or "Calling Engine rejected the call. Check agent, credits, and number.",
             )
         raise HTTPException(status_code=400, detail=code)
     except Exception:

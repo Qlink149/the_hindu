@@ -27,7 +27,7 @@ def map_lead_source_label(raw: Any) -> str:
         return "Direct"
     if s in _SOURCE_LABELS:
         return _SOURCE_LABELS[s]
-    if re.search(r"futwork|bolna", s, re.IGNORECASE):
+    if re.search(r"futwork|bolna|vaanii", s, re.IGNORECASE):
         return CALLING_ENGINE_NAME
     return s
 
@@ -36,8 +36,8 @@ def sanitize_notification_text(text: Any) -> str:
     if text is None:
         return ""
     s = str(text)
-    s = re.sub(r"\b(?:Futwork|Bolna)\s+Agent\b", WHITELABEL_AGENT_LABEL, s, flags=re.IGNORECASE)
-    s = re.sub(r"\b(?:Futwork|Bolna)\b", CALLING_ENGINE_NAME, s, flags=re.IGNORECASE)
+    s = re.sub(r"\b(?:Futwork|Bolna|Vaanii)\s+Agent\b", WHITELABEL_AGENT_LABEL, s, flags=re.IGNORECASE)
+    s = re.sub(r"\b(?:Futwork|Bolna|Vaanii)\b", CALLING_ENGINE_NAME, s, flags=re.IGNORECASE)
     return s
 
 

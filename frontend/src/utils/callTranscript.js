@@ -8,7 +8,7 @@ export const WHITELABEL_AGENT_LABEL = BRAND.aiAgentLabel;
  */
 export function whitelabelAgentText(text) {
   if (text == null || text === "") return text;
-  return String(text).replace(/\b(?:Futwork|Bolna)\s+Agent\b/gi, WHITELABEL_AGENT_LABEL);
+  return String(text).replace(/\b(?:Futwork|Bolna|Vaanii)\s+Agent\b/gi, WHITELABEL_AGENT_LABEL);
 }
 
 function normalizeNewlines(raw) {

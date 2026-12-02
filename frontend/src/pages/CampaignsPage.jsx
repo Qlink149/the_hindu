@@ -21,7 +21,7 @@ import {
 import UploadLeadsModal from "../components/UploadLeadsModal";
 import LeadUploadDetailsModal from "../components/LeadUploadDetailsModal";
 import BulkFutworkPushModal from "../components/BulkFutworkPushModal";
-import { UI_COPY } from "../lib/brandLabels";
+import { UI_COPY, sanitizeApiErrorMessage } from "../lib/brandLabels";
 import EmptyState from "../components/feedback/EmptyState";
 import { CampaignSkeleton } from "../components/feedback/Skeletons";
 import { api, campaignsAPI, isBackendConfigured, leadsAPI } from "../lib/api";
@@ -202,6 +202,20 @@ const CampaignsPage = () => {
     hasProcessingCsvUpload ||
     hasProcessingBulkPush;
 
+  const uploadProgress = (() => {
+    if (!activeUpload) return null;
+    const syncing = activeUpload.phase === "syncing_to_calling" && activeUpload.syncTotal > 0;
+    const total = syncing ? activeUpload.syncTotal : Number(activeUpload.rowCount || 0);
+    if (total <= 0) return null;
+    const done = Number((syncing ? activeUpload.syncDone : activeUpload.rowsProcessed) || 0);
+    return {
+      done,
+      total,
+      unit: syncing ? "leads synced" : "rows",
+      percent: Math.min(100, Math.round((done / total) * 100)),
+    };
+  })();
+
   useEffect(() => {
     if (!activeUpload?.uploadId || activeUpload.status !== "processing") return undefined;
 
@@ -217,6 +231,8 @@ const CampaignsPage = () => {
                 phase: d.phase || prev.phase,
                 rowCount: Number(d.row_count ?? prev.rowCount),
                 rowsProcessed: Number(d.rows_processed ?? prev.rowsProcessed),
+                syncTotal: Number(d.futwork_total ?? prev.syncTotal ?? 0),
+                syncDone: Number(d.futwork_done ?? prev.syncDone ?? 0),
               }
             : prev
         );
@@ -231,12 +247,15 @@ const CampaignsPage = () => {
           toast.success(
             parts.length ? `Upload complete: ${parts.join(", ")}` : "Upload complete"
           );
+          if (d.error_message) {
+            toast.warning(sanitizeApiErrorMessage(d.error_message));
+          }
           setActiveUpload(null);
           await fetchCampaign(false);
           await fetchUploadHistory();
           await fetchEligibleFutworkCount();
         } else if (d.status === "failed") {
-          toast.error(d.error_message || "Lead upload failed");
+          toast.error(sanitizeApiErrorMessage(d.error_message) || "Lead upload failed");
           setActiveUpload(null);
           await fetchUploadHistory();
         }
@@ -654,35 +673,19 @@ const CampaignsPage = () => {
                             ? "Syncing leads to calling engine…"
                             : "Importing leads from CSV — you can keep using the dashboard."}
                         </p>
-                        {activeUpload?.rowCount > 0 ? (
+                        {uploadProgress ? (
                           <div className="space-y-1">
                             <div className="flex justify-between text-xs text-[#A3A3A3]">
                               <span>
-                                {Number(activeUpload.rowsProcessed || 0).toLocaleString()} /{" "}
-                                {Number(activeUpload.rowCount).toLocaleString()} rows
+                                {uploadProgress.done.toLocaleString()} /{" "}
+                                {uploadProgress.total.toLocaleString()} {uploadProgress.unit}
                               </span>
-                              <span className="tabular-nums">
-                                {Math.min(
-                                  100,
-                                  Math.round(
-                                    ((activeUpload.rowsProcessed || 0) / activeUpload.rowCount) * 100
-                                  )
-                                )}
-                                %
-                              </span>
+                              <span className="tabular-nums">{uploadProgress.percent}%</span>
                             </div>
                             <div className="h-1.5 w-full rounded-full bg-black/30 overflow-hidden">
                               <div
                                 className="h-full bg-[#C5A059] transition-all duration-300"
-                                style={{
-                                  width: `${Math.min(
-                                    100,
-                                    Math.round(
-                                      ((activeUpload.rowsProcessed || 0) / activeUpload.rowCount) *
-                                        100
-                                    )
-                                  )}%`,
-                                }}
+                                style={{ width: `${uploadProgress.percent}%` }}
                               />
                             </div>
                           </div>

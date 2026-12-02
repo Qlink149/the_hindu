@@ -35,6 +35,8 @@ from app.api.v1 import (
 )
 from app.models.structured_extraction import StructuredDisposition
 from app.services.campaign_service import CampaignService
+from app.services.vaanii_client import register_campaign_webhook
+from app.services.vaanii_reconcile import run_vaanii_reconciler
 from app.utils.futwork_disposition_stats import (
     attendance_match_quality_expr,
     canonical_disposition_label,
@@ -72,9 +74,28 @@ app.add_middleware(
 )
 
 
+_background_tasks: List[asyncio.Task] = []
+
+
+def _start_vaanii_background_work() -> None:
+    _background_tasks.append(asyncio.create_task(register_campaign_webhook()))
+    if settings.vaanii_reconcile_interval_seconds > 0:
+        _background_tasks.append(
+            asyncio.create_task(run_vaanii_reconciler(webhooks.ingest_vaanii_call))
+        )
+
+
 @app.on_event("startup")
 async def startup_db_client():
-    if settings.bolna_enabled:
+    if settings.vaanii_enabled:
+        logger.info(
+            "Calling engine: Vaanii enabled | campaign_id=%s | dial_mode=%s | concurrency=%s",
+            settings.VAANII_CAMPAIGN_ID,
+            settings.vaanii_dial_mode,
+            settings.vaanii_push_concurrency,
+        )
+        _start_vaanii_background_work()
+    elif settings.bolna_enabled:
         logger.info(
             "Calling engine: Bolna enabled | agent_id=%s | from_phone=%s",
             settings.BOLNA_AGENT_ID,
@@ -83,7 +104,9 @@ async def startup_db_client():
     elif settings.futwork_enabled:
         logger.info("Calling engine: legacy Futwork enabled")
     else:
-        logger.warning("Calling engine is not configured (set BOLNA_API_KEY + BOLNA_AGENT_ID)")
+        logger.warning("Calling engine is not configured (set VAANII_API_KEY + VAANII_CAMPAIGN_ID)")
+    if bool(settings.VAANII_API_KEY) != bool(settings.VAANII_CAMPAIGN_ID):
+        logger.warning("Vaanii needs both VAANII_API_KEY and VAANII_CAMPAIGN_ID; it stays disabled")
 
     if not settings.MONGO_URL:
         logger.error("MONGO_URL is not set — database operations will fail")
@@ -105,6 +128,10 @@ async def startup_db_client():
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
+    for task in _background_tasks:
+        task.cancel()
+    await asyncio.gather(*_background_tasks, return_exceptions=True)
+    _background_tasks.clear()
     await close_mongo_connection()
 
 
@@ -116,9 +143,9 @@ async def root():
 @app.api_route("/health", methods=["GET", "HEAD"])
 async def health_check():
     calling = {
-        "provider": "bolna" if settings.bolna_enabled else ("futwork" if settings.futwork_enabled else None),
+        "provider": settings.calling_provider or None,
         "configured": settings.calling_engine_ready,
-        "agent_id": settings.BOLNA_AGENT_ID if settings.bolna_enabled else None,
+        "agent_id": settings.calling_agent_id or None,
     }
     if not settings.MONGO_URL:
         return {

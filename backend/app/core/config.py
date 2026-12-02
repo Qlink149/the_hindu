@@ -41,6 +41,35 @@ class Settings:
     BOLNA_AGENT_ID: str = os.environ.get("BOLNA_AGENT_ID", "").strip()
     BOLNA_BASE_URL: str = os.environ.get("BOLNA_BASE_URL", "https://api.bolna.ai").strip() or "https://api.bolna.ai"
     BOLNA_WEBHOOK_SECRET: str = os.environ.get("BOLNA_WEBHOOK_SECRET", "").strip()
+
+    # Vaanii AI (preferred calling engine when key + campaign id are set)
+    VAANII_API_KEY: str = os.environ.get("VAANII_API_KEY", "").strip()
+    VAANII_CAMPAIGN_ID: str = os.environ.get("VAANII_CAMPAIGN_ID", "").strip()
+    VAANII_BASE_URL: str = (
+        os.environ.get(
+            "VAANII_BASE_URL",
+            "https://dashboard-backend-1094602230822.asia-south1.run.app",
+        ).strip()
+        or "https://dashboard-backend-1094602230822.asia-south1.run.app"
+    )
+    VAANII_WEBHOOK_SECRET: str = os.environ.get("VAANII_WEBHOOK_SECRET", "").strip()
+    VAANII_WEBHOOK_URL: str = os.environ.get("VAANII_WEBHOOK_URL", "").strip()
+    VAANII_AUTO_REGISTER_WEBHOOK: str = os.environ.get(
+        "VAANII_AUTO_REGISTER_WEBHOOK", "true"
+    ).strip().lower()
+    VAANII_AGENT_NAME: str = os.environ.get("VAANII_AGENT_NAME", "Hindu- Pre Event").strip() or "Hindu- Pre Event"
+    # immediate: create lead (manual) then POST /calls/make. auto: let Vaanii's campaign scheduler dial.
+    VAANII_DIAL_MODE: str = os.environ.get("VAANII_DIAL_MODE", "immediate").strip().lower() or "immediate"
+    VAANII_PUSH_CONCURRENCY: str = os.environ.get("VAANII_PUSH_CONCURRENCY", "5").strip()
+    VAANII_RECONCILE_INTERVAL_SECONDS: str = os.environ.get(
+        "VAANII_RECONCILE_INTERVAL_SECONDS", "300"
+    ).strip()
+    # Public base URL of this API (used to build the webhook URL registered on Vaanii).
+    PUBLIC_API_URL: str = (
+        os.environ.get("PUBLIC_API_URL", "").strip()
+        or os.environ.get("RENDER_EXTERNAL_URL", "").strip()
+    )
+
     AUTO_CREATE_LEAD_FROM_ORPHAN_WEBHOOK: str = os.environ.get(
         "AUTO_CREATE_LEAD_FROM_ORPHAN_WEBHOOK", "true"
     ).strip().lower()
@@ -111,11 +140,51 @@ class Settings:
         return bool(self.FUTWORK_API_KEY and self.FUTWORK_CAMPAIGN_ID)
 
     @property
+    def vaanii_enabled(self) -> bool:
+        return bool(self.VAANII_API_KEY and self.VAANII_CAMPAIGN_ID)
+
+    @property
+    def vaanii_dial_mode(self) -> str:
+        return "auto" if self.VAANII_DIAL_MODE == "auto" else "immediate"
+
+    @property
+    def vaanii_push_concurrency(self) -> int:
+        value = Settings._optional_int(self.VAANII_PUSH_CONCURRENCY) or 5
+        return max(1, min(value, 20))
+
+    @property
+    def vaanii_reconcile_interval_seconds(self) -> int:
+        value = Settings._optional_int(self.VAANII_RECONCILE_INTERVAL_SECONDS)
+        return 300 if value is None else max(0, value)
+
+    @property
+    def vaanii_auto_register_webhook(self) -> bool:
+        return self.VAANII_AUTO_REGISTER_WEBHOOK not in ("0", "false", "no", "off")
+
+    @property
+    def calling_provider(self) -> str:
+        if self.vaanii_enabled:
+            return "vaanii"
+        if self.bolna_enabled:
+            return "bolna"
+        if self.futwork_enabled:
+            return "futwork"
+        return ""
+
+    @property
     def calling_engine_ready(self) -> bool:
-        return self.bolna_enabled or self.futwork_enabled
+        return bool(self.calling_provider)
+
+    @property
+    def calling_agent_id(self) -> str:
+        if self.vaanii_enabled:
+            return self.VAANII_CAMPAIGN_ID
+        return self.BOLNA_AGENT_ID or self.FUTWORK_AGENT_ID
 
     @property
     def calling_campaign_id(self) -> str:
+        if self.vaanii_enabled:
+            return self.VAANII_CAMPAIGN_ID
         if self.bolna_enabled:
             return self.BOLNA_AGENT_ID
         return self.FUTWORK_CAMPAIGN_ID

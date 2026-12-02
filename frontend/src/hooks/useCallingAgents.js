@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { agentsAPI, campaignsAPI } from "../lib/api";
 
 /**
- * Loads Bolna agents and the campaign's currently selected calling agent.
+ * Loads calling-engine agents and the campaign's currently selected calling agent.
  * Selecting an agent persists it on the campaign so Dashboard, Campaigns,
  * and AI Calling all dial with the same voice agent.
  */

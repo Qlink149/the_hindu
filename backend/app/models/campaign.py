@@ -112,6 +112,8 @@ class LeadUploadStatusResponse(BaseModel):
     unprocessed: int = 0
     futwork_pushed: int = 0
     futwork_failed: int = 0
+    futwork_total: int = 0
+    futwork_done: int = 0
     batch_name: str = ""
     filename: str = ""
     error_message: str = ""

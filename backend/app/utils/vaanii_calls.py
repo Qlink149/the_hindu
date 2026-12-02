@@ -1,0 +1,212 @@
+"""Map Vaanii AI Call Objects onto the internal calling-webhook schema."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+from typing import Any, Dict, List
+
+from ..core.config import settings
+from .bolna_disposition import disposition_from_summary, extract_bolna_disposition
+
+_CALL_WRAPPER_KEYS = ("call", "data", "payload", "result", "call_data")
+_CALL_ID_KEYS = ("call_id", "callId", "id")
+_EXTRACTION_KEYS = ("extractions", "extraction", "extracted_data", "extractedData", "custom_extractions")
+
+_ANSWERED_OUTCOMES = frozenset({"answered", "completed", "connected", "human"})
+_NO_ANSWER_OUTCOMES = frozenset({"no-answer", "noanswer", "not-answered", "unanswered", "voicemail", "missed"})
+_FAILED_OUTCOMES = frozenset({"failed", "error", "rejected", "invalid", "cancelled", "canceled"})
+_FINISHED_STATUSES = frozenset({"completed", "complete", "ended", "finished", "done", "processed"})
+_LIVE_STATUSES = frozenset({"in-progress", "inprogress", "ongoing", "active", "connected", "answered"})
+_QUEUED_STATUSES = frozenset({"ready", "pending", "queued", "scheduled", "created", "new"})
+
+_ATTENDING_VALUES = frozenset({"attending", "will attend", "yes", "confirmed", "true"})
+_NOT_ATTENDING_VALUES = frozenset({"not attending", "not-attending", "will not attend", "no", "declined", "false"})
+_NOT_INTERESTED_LEVELS = frozenset({"not interested", "not-interested", "not_interested", "none"})
+
+
+def _norm(value: Any) -> str:
+    return str(value or "").strip().lower().replace("_", "-")
+
+
+def _first_str(*values: Any) -> str:
+    for value in values:
+        if isinstance(value, (str, int)) and str(value).strip():
+            return str(value).strip()
+    return ""
+
+
+def unwrap_vaanii_call(payload: Any) -> Dict[str, Any]:
+    """Webhook bodies may wrap the call object; return the innermost dict that has a call id."""
+    if not isinstance(payload, dict):
+        return {}
+    for key in _CALL_WRAPPER_KEYS:
+        inner = payload.get(key)
+        if isinstance(inner, dict) and any(inner.get(k) for k in _CALL_ID_KEYS):
+            return inner
+    return payload
+
+
+def vaanii_call_id(payload: Any) -> str:
+    call = unwrap_vaanii_call(payload)
+    return _first_str(call.get("call_id"), call.get("callId"), call.get("id"))
+
+
+def vaanii_status_raw(call: Dict[str, Any]) -> str:
+    """Translate Vaanii status/outcome into the shared raw status vocabulary."""
+    outcome = _norm(call.get("outcome"))
+    status = _norm(call.get("status"))
+    if outcome in _ANSWERED_OUTCOMES:
+        return "completed"
+    if outcome in _NO_ANSWER_OUTCOMES:
+        return "no-answer"
+    if outcome == "busy":
+        return "busy"
+    if outcome in _FAILED_OUTCOMES:
+        return "failed"
+    if status in _FINISHED_STATUSES:
+        answered = _safe_int(call.get("duration_seconds")) > 0 or bool(vaanii_transcript(call))
+        return "completed" if answered else "no-answer"
+    if status in ("failed", "error"):
+        return "failed"
+    if status in ("cancelled", "canceled", "stopped"):
+        return "canceled"
+    if status == "busy":
+        return "busy"
+    if status in ("no-answer", "noanswer"):
+        return "no-answer"
+    if status in _LIVE_STATUSES:
+        return "in-progress"
+    if status == "ringing":
+        return "ringing"
+    if status in ("initiated", "dialing", "calling"):
+        return "initiated"
+    return "queued"
+
+
+def _safe_int(value: Any) -> int:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def vaanii_transcript(call: Dict[str, Any]) -> str:
+    raw = call.get("transcript")
+    if isinstance(raw, str):
+        return raw.strip()
+    if isinstance(raw, list):
+        lines: List[str] = []
+        for turn in raw:
+            if not isinstance(turn, dict):
+                if str(turn or "").strip():
+                    lines.append(str(turn).strip())
+                continue
+            role = _norm(turn.get("role") or turn.get("speaker"))
+            text = _first_str(turn.get("text"), turn.get("content"), turn.get("message"))
+            if not text:
+                continue
+            label = "Customer" if role in ("user", "customer", "human", "lead") else "Agent"
+            lines.append(f"{label}: {text}")
+        return "\n".join(lines)
+    return ""
+
+
+def vaanii_extracted_data(call: Dict[str, Any]) -> Dict[str, Any]:
+    extracted: Dict[str, Any] = {}
+    insights = call.get("ai_insights")
+    if isinstance(insights, dict):
+        extracted.update(insights)
+    for key in _EXTRACTION_KEYS:
+        value = call.get(key)
+        if isinstance(value, dict):
+            extracted.update(value)
+    summary = _first_str(call.get("summary"))
+    if summary and not extracted.get("summary"):
+        extracted["summary"] = summary
+    return extracted
+
+
+def _attendance_from_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "Attending" if value else "Not Attending"
+    text = _norm(value).replace("-", " ")
+    if text in _ATTENDING_VALUES:
+        return "Attending"
+    if text in _NOT_ATTENDING_VALUES:
+        return "Not Attending"
+    return ""
+
+
+def extract_vaanii_disposition(call: Dict[str, Any]) -> str:
+    extracted = vaanii_extracted_data(call)
+    direct = extract_bolna_disposition(extracted)
+    if direct:
+        return direct
+    for key, value in extracted.items():
+        k = str(key).lower()
+        if "attend" in k or "disposition" in k:
+            found = _attendance_from_value(value)
+            if found:
+                return found
+    if _norm(extracted.get("interest_level")).replace("-", " ") in _NOT_INTERESTED_LEVELS:
+        return "Not Attending"
+    return disposition_from_summary(extracted.get("summary") or call.get("summary"))
+
+
+def recording_signature(call_id: str) -> str:
+    key = (settings.VAANII_WEBHOOK_SECRET or settings.SECRET_KEY or "").encode()
+    return hmac.new(key, call_id.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def vaanii_recording_url(call: Dict[str, Any]) -> str:
+    """
+    Browser-playable recording URL.
+
+    Vaanii stores GCS object names and signs them per request behind an API-key
+    endpoint, so we expose a signed proxy on this API when a public host is known.
+    """
+    call_id = vaanii_call_id(call)
+    audio = _first_str(call.get("audio_url"), call.get("recording_url"))
+    if not call_id or not audio:
+        return ""
+    public = (settings.PUBLIC_API_URL or "").strip().rstrip("/")
+    if public:
+        return f"{public}/api/webhooks/vaanii/recording/{call_id}?sig={recording_signature(call_id)}"
+    return audio if audio.startswith(("http://", "https://")) else ""
+
+
+def normalize_vaanii_call(call: Dict[str, Any]) -> Dict[str, Any]:
+    call = unwrap_vaanii_call(call)
+    call_id = vaanii_call_id(call)
+    campaign_id = _first_str(call.get("campaign_id"), settings.VAANII_CAMPAIGN_ID)
+    phone = _first_str(call.get("lead_number"), call.get("phone_e164"), call.get("to_number"))
+    custom = call.get("custom_fields") if isinstance(call.get("custom_fields"), dict) else {}
+    recipient_data: Dict[str, Any] = {"customer_name": _first_str(call.get("lead_name"), call.get("first_name"))}
+    crm_lead_id = _first_str(custom.get("crm_lead_id"))
+    if crm_lead_id:
+        recipient_data["lead_id"] = crm_lead_id
+    for key in ("upload_batch_id", "upload_batch_name"):
+        if _first_str(custom.get(key)):
+            recipient_data[key] = _first_str(custom.get(key))
+    return {
+        "callSid": call_id,
+        "leadId": _first_str(call.get("lead_id")),
+        "campaignId": campaign_id,
+        "agentId": campaign_id,
+        "status": vaanii_status_raw(call),
+        "transcript": vaanii_transcript(call),
+        "disposition": extract_vaanii_disposition(call),
+        "extractedData": vaanii_extracted_data(call) or None,
+        "telephonyData": {
+            "duration": _safe_int(call.get("duration_seconds") or call.get("duration")),
+            "recordingUrl": vaanii_recording_url(call),
+            "toNumber": phone,
+            "fromNumber": _first_str(call.get("from_number")),
+            "provider": "vaanii",
+            "providerCallId": call_id,
+        },
+        "contextDetails": {
+            "recipientPhoneNumber": phone,
+            "recipientData": recipient_data,
+        },
+    }

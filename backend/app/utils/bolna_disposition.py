@@ -208,6 +208,17 @@ def bolna_confidence_paths(leaf_name: str) -> Tuple[str, ...]:
     )
 
 
+def disposition_from_summary(summary: Any) -> str:
+    text = str(summary or "").lower()
+    if not text:
+        return ""
+    if any(hint in text for hint in _NOT_ATTENDING_HINTS):
+        return "Not Attending"
+    if any(hint in text for hint in _ATTENDING_HINTS):
+        return "Attending"
+    return ""
+
+
 def extract_bolna_disposition(extracted: Any) -> str:
     """Pick Attending / Not Attending using confidence, not the first matching leaf.
 
@@ -230,12 +241,6 @@ def extract_bolna_disposition(extracted: Any) -> str:
             return "Attending"
         return "Not Attending"
 
-    summary = str(
-        _nested_dict(extracted, "General", "Call Summary").get("subjective") or ""
-    ).lower()
-    if summary:
-        if any(hint in summary for hint in _NOT_ATTENDING_HINTS):
-            return "Not Attending"
-        if any(hint in summary for hint in _ATTENDING_HINTS):
-            return "Attending"
-    return ""
+    return disposition_from_summary(
+        _nested_dict(extracted, "General", "Call Summary").get("subjective")
+    )

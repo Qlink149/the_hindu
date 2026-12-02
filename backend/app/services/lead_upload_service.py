@@ -137,10 +137,27 @@ async def run_lead_csv_upload_job(
                         "upload job: failed to resolve campaign | upload_id=%s", upload_id
                     )
                 leads_to_push = await service.leads_for_futwork_push_by_batch(upload_id)
+                await db.lead_upload_history.update_one(
+                    {"id": upload_id},
+                    {"$set": {"futwork_total": len(leads_to_push), "futwork_pushed": 0, "futwork_failed": 0}},
+                )
+
+                async def report_push_progress(done: int, pushed: int, failed: int) -> None:
+                    await db.lead_upload_history.update_one(
+                        {"id": upload_id},
+                        {"$set": {"futwork_pushed": pushed, "futwork_failed": failed, "futwork_done": done}},
+                    )
+
                 pushed_count, failed_count = await service.push_to_futwork(
                     leads_to_push,
                     campaign_id=upload_campaign_id,
+                    progress=report_push_progress,
                 )
+                if service.last_push_error:
+                    await db.lead_upload_history.update_one(
+                        {"id": upload_id},
+                        {"$set": {"error_message": service.last_push_error}},
+                    )
 
         final_status = "completed"
         if push_to_futwork and pushed_count <= 0 and total_processed > 0:

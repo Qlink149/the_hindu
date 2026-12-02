@@ -1,11 +1,21 @@
+import asyncio
+import hmac
 import json
 import logging
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi.responses import RedirectResponse, Response
 
 from ...core.config import settings
 from ...core.database import get_db
+from ...services.vaanii_client import VaaniiError, fetch_call_audio, get_call
+from ...utils.vaanii_calls import (
+    normalize_vaanii_call,
+    recording_signature,
+    unwrap_vaanii_call,
+    vaanii_call_id,
+)
 from ...utils.campaign_stats import (
     compute_inc_delta,
     is_terminal_status,
@@ -251,12 +261,12 @@ def normalize_bolna_payload(raw: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-async def _process_calling_webhook(data: Dict[str, Any], db, request: Request):
-    """Shared ingest for Futwork and Bolna (Bolna payloads must be normalized first)."""
+async def _process_calling_webhook(data: Dict[str, Any], db, request: Optional[Request] = None):
+    """Shared ingest for Futwork, Bolna and Vaanii (non-Futwork payloads are normalized first)."""
     # ---- Verbose lifecycle log (one line per hook) --------------------------
     logger.info(
-        "FUTWORK WEBHOOK INCOMING | Headers: %s | Raw Payload: %s",
-        dict(request.headers),
+        "CALLING WEBHOOK INCOMING | Headers: %s | Raw Payload: %s",
+        dict(request.headers) if request is not None else {},
         json.dumps(data, default=str),
     )
     logger.info(
@@ -816,6 +826,154 @@ async def bolna_webhook(
     )
     normalized = normalize_bolna_payload(data)
     return await _process_calling_webhook(normalized, db, request)
+
+
+# call_sid -> [lock, holders]; serializes webhook + reconciler ingest of the same call.
+_vaanii_ingest_locks: Dict[str, List[Any]] = {}
+
+
+async def ingest_vaanii_call(db, call: Dict[str, Any]) -> Dict[str, Any]:
+    """Idempotently apply one Vaanii Call Object (from webhook or reconciler)."""
+    normalized = normalize_vaanii_call(call)
+    call_sid = normalized["callSid"]
+    if not call_sid:
+        return {"status": "ignored", "reason": "missing call id"}
+    if normalized["campaignId"] != settings.VAANII_CAMPAIGN_ID:
+        return {"status": "ignored", "reason": "other campaign", "call_sid": call_sid}
+    # Vaanii dashboard browser test calls carry lead_number "browser" and no real phone.
+    if len(normalize_phone(normalized["contextDetails"]["recipientPhoneNumber"])) != 10:
+        return {"status": "ignored", "reason": "no phone number", "call_sid": call_sid}
+
+    entry = _vaanii_ingest_locks.setdefault(call_sid, [asyncio.Lock(), 0])
+    entry[1] += 1
+    try:
+        async with entry[0]:
+            recipient = normalized["contextDetails"]["recipientData"]
+            vaanii_lead_id = normalized["leadId"]
+            if vaanii_lead_id and not recipient.get("lead_id"):
+                crm_lead = await db.leads.find_one(
+                    {"vaanii_lead_id": vaanii_lead_id},
+                    {"_id": 0, "id": 1, "upload_batch_id": 1, "upload_batch_name": 1},
+                )
+                if crm_lead:
+                    recipient["lead_id"] = crm_lead.get("id") or ""
+                    for key in ("upload_batch_id", "upload_batch_name"):
+                        if crm_lead.get(key) and not recipient.get(key):
+                            recipient[key] = crm_lead[key]
+
+            prev = await db.call_history.find_one(
+                {"id": call_sid},
+                {"_id": 0, "futwork_status": 1, "transcript": 1, "recording_url": 1},
+            )
+            if prev and is_terminal_status(prev.get("futwork_status")):
+                same_status = prev.get("futwork_status") == normalized["status"]
+                nothing_new = (
+                    (prev.get("transcript") or not normalized["transcript"])
+                    and (prev.get("recording_url") or not normalized["telephonyData"]["recordingUrl"])
+                )
+                if same_status and nothing_new:
+                    return {"status": "ok", "call_sid": call_sid, "duplicate": True}
+
+            return await _process_calling_webhook(normalized, db)
+    finally:
+        entry[1] -= 1
+        if entry[1] <= 0:
+            _vaanii_ingest_locks.pop(call_sid, None)
+
+
+def _vaanii_webhook_token(token: Optional[str], secret_header: Optional[str], authorization: Optional[str]) -> str:
+    if token:
+        return token.strip()
+    if secret_header:
+        return secret_header.strip()
+    if authorization and authorization.lower().startswith("bearer "):
+        return authorization[7:].strip()
+    return ""
+
+
+@router.post("/vaanii")
+async def vaanii_webhook(
+    request: Request,
+    token: Optional[str] = Query(None),
+    x_webhook_secret: str = Header(None),
+    authorization: str = Header(None),
+    db=Depends(get_db),
+):
+    """Vaanii AI post-call webhook. Payload is treated as a hint; the call is re-fetched by id."""
+    expected = settings.VAANII_WEBHOOK_SECRET
+    if expected:
+        received = _vaanii_webhook_token(token, x_webhook_secret, authorization)
+        if not hmac.compare_digest(received.encode(), expected.encode()):
+            logger.warning("Unauthorized Vaanii webhook")
+            raise HTTPException(status_code=401, detail="Unauthorized")
+
+    try:
+        data = await request.json()
+    except Exception:
+        raw_body = await request.body()
+        logger.error("VAANII WEBHOOK ERROR | invalid JSON | body=%s", raw_body[:2000])
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+
+    logger.info("VAANII WEBHOOK INCOMING | payload=%s", json.dumps(data, default=str)[:4000])
+    items = data if isinstance(data, list) else [data]
+    results: List[Dict[str, Any]] = []
+    for item in items[:100]:
+        hint = unwrap_vaanii_call(item)
+        call_id = vaanii_call_id(hint)
+        if not call_id:
+            results.append({"status": "ignored", "reason": "missing call id"})
+            continue
+        hinted_campaign = str(hint.get("campaign_id") or "").strip()
+        if hinted_campaign and hinted_campaign != settings.VAANII_CAMPAIGN_ID:
+            results.append({"status": "ignored", "reason": "other campaign", "call_sid": call_id})
+            continue
+
+        call = dict(hint)
+        if settings.VAANII_API_KEY:
+            try:
+                call = {**hint, **await get_call(call_id)}
+            except VaaniiError as e:
+                if e.status_code in (403, 404):
+                    logger.warning("Vaanii webhook call not visible to this account | call_id=%s | %s", call_id, e)
+                    results.append({"status": "ignored", "reason": "call not found", "call_sid": call_id})
+                    continue
+                logger.warning("Vaanii call refetch failed, using webhook body | call_id=%s | %s", call_id, e)
+        try:
+            results.append(await ingest_vaanii_call(db, call))
+        except Exception:
+            logger.exception("Vaanii webhook ingest failed | call_id=%s", call_id)
+            results.append({"status": "error", "call_sid": call_id})
+
+    return {"status": "ok", "results": results}
+
+
+@router.get("/vaanii/recording/{call_id}")
+async def vaanii_recording(call_id: str, sig: str = Query(""), download: bool = False):
+    """Signed, login-free recording link for <audio> tags; redirects to Vaanii's fresh GCS URL."""
+    if not sig or not hmac.compare_digest(sig, recording_signature(call_id)):
+        raise HTTPException(status_code=404, detail="Recording not found")
+    if not settings.VAANII_API_KEY:
+        raise HTTPException(status_code=503, detail="Recording service not configured")
+    try:
+        upstream = await fetch_call_audio(call_id, download=download)
+    except Exception:
+        logger.exception("Vaanii recording fetch failed | call_id=%s", call_id)
+        raise HTTPException(status_code=502, detail="Recording temporarily unavailable")
+
+    no_store = {"Cache-Control": "no-store"}
+    location = upstream.headers.get("location")
+    if upstream.is_redirect and location:
+        return RedirectResponse(location, status_code=307, headers=no_store)
+    if upstream.status_code == 200 and upstream.content:
+        return Response(
+            content=upstream.content,
+            media_type=upstream.headers.get("content-type") or "audio/mpeg",
+            headers=no_store,
+        )
+    if upstream.status_code == 404:
+        raise HTTPException(status_code=404, detail="Recording not found")
+    logger.warning("Vaanii recording upstream %s | call_id=%s", upstream.status_code, call_id)
+    raise HTTPException(status_code=502, detail="Recording temporarily unavailable")
 
 
 @router.post("/futwork")

@@ -93,8 +93,10 @@ async def record_outbound_call_placeholder(
     execution_id: str,
     agent_id: str = "",
     campaign_id: Optional[str] = None,
+    provider: str = "bolna",
+    from_number: Optional[str] = None,
 ) -> None:
-    """Insert a call_history row as soon as Bolna accepts the dial so the UI is live."""
+    """Insert a call_history row as soon as the engine accepts the dial so the UI is live."""
     eid = str(execution_id or "").strip()
     if not eid or db is None:
         return
@@ -116,7 +118,10 @@ async def record_outbound_call_placeholder(
         "upload_batch_id": str(lead.get("upload_batch_id") or ""),
         "upload_batch_name": str(lead.get("upload_batch_name") or ""),
         "direction": "outbound",
-        "from_number": e164_from_number(settings.BOLNA_FROM_PHONE),
+        "from_number": (
+            from_number if from_number is not None else e164_from_number(settings.BOLNA_FROM_PHONE)
+        ),
+        "provider": provider,
         "hangup_by": "bot",
         "created_at": now,
     }

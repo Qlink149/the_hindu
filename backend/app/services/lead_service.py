@@ -13,6 +13,7 @@ from ..utils.csv_processor import (
 )
 from ..core.config import settings
 from .futwork_push import post_one_lead_to_futwork, ten_digit_phone
+from .vaanii_push import ProgressCallback, push_leads_to_vaanii
 from .qualification_buckets import (
     VALID_DASHBOARD_BUCKETS,
     build_base_query,
@@ -52,6 +53,8 @@ def _dedupe_leads_for_futwork(leads: List[Dict[str, Any]]) -> List[Dict[str, Any
 class LeadService:
     def __init__(self, db: AsyncIOMotorDatabase):
         self.db = db
+        # Batch-level reason the last push stopped early (e.g. out of credits).
+        self.last_push_error = ""
 
     def _build_leads_query(
         self,
@@ -608,9 +611,14 @@ class LeadService:
         self,
         leads: List[Dict[str, Any]],
         campaign_id: Optional[str] = None,
+        progress: Optional[ProgressCallback] = None,
     ) -> Tuple[int, int]:
         """
-        Push leads to Futwork Platform API.
+        Push leads to the active calling engine.
+
+        Vaanii pushes run concurrently (VAANII_PUSH_CONCURRENCY) and stop early on
+        account-wide errors; the reason is left in ``self.last_push_error``.
+        The legacy Futwork/Bolna path below is sequential.
 
         Correct endpoint: POST https://platform.futwork.ai/api/campaigns/{campaignId}/leads
         Correct payload per lead:
@@ -626,6 +634,7 @@ class LeadService:
         matching lead document as `futwork_lead_id` so post-call webhooks can
         correlate by id instead of falling back to phone digits.
         """
+        self.last_push_error = ""
         if not settings.calling_engine_ready:
             logger.warning("Calling engine credentials missing. Skipping direct push.")
             return (0, 0)
@@ -634,6 +643,18 @@ class LeadService:
         leads = _dedupe_leads_for_futwork(leads)
         if len(leads) != n_in:
             logger.info("Futwork push: deduped %s -> %s leads by mobile_digits", n_in, len(leads))
+
+        if settings.vaanii_enabled:
+            try:
+                result = await push_leads_to_vaanii(
+                    self.db, leads, campaign_id=campaign_id, progress=progress
+                )
+            except Exception as e:
+                logger.error("Vaanii push error: %s", e, exc_info=True)
+                self.last_push_error = "Calling Engine push crashed; check server logs."
+                return (0, len(leads))
+            self.last_push_error = result.fatal_reason
+            return (result.pushed, result.failed)
 
         pushed = 0
         failed = 0

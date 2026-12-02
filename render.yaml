@@ -13,6 +13,14 @@ services:
         sync: false
       - key: DB_NAME
         value: hindu_db
+      - key: VAANII_API_KEY
+        sync: false
+      - key: VAANII_CAMPAIGN_ID
+        sync: false
+      - key: VAANII_WEBHOOK_SECRET
+        sync: false
+      - key: VAANII_DIAL_MODE
+        value: immediate
       - key: BOLNA_API_KEY
         sync: false
       - key: BOLNA_AGENT_ID

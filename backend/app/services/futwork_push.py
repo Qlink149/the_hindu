@@ -9,6 +9,7 @@ import httpx
 
 from ..core.config import settings
 from .bolna_push import post_one_lead_to_bolna
+from .vaanii_push import dial_lead_via_vaanii
 
 logger = logging.getLogger(__name__)
 
@@ -82,9 +83,12 @@ async def post_one_lead_to_futwork(
     """
     POST one lead to the configured calling engine and update futwork_sync_status.
 
-    Bolna is preferred when BOLNA_API_KEY + BOLNA_AGENT_ID are set.
-    Returns (success, remote lead/execution id or None).
+    Priority: Vaanii (VAANII_API_KEY + VAANII_CAMPAIGN_ID), then Bolna, then Futwork.
+    Returns (success, remote call/lead id or None).
     """
+    if settings.vaanii_enabled:
+        outcome = await dial_lead_via_vaanii(http_client, db, lead, campaign_id=campaign_id)
+        return outcome.ok, (outcome.call_id or outcome.vaanii_lead_id or None)
     if settings.bolna_enabled:
         ok, execution_id, _err = await post_one_lead_to_bolna(
             http_client, db, lead, campaign_id=campaign_id, agent_id=agent_id

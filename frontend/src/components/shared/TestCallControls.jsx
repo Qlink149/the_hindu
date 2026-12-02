@@ -4,11 +4,12 @@ import { toast } from "sonner";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { campaignsAPI } from "../../lib/api";
+import { sanitizeApiErrorMessage } from "../../lib/brandLabels";
 import AgentSelect from "./AgentSelect";
 import { useCallingAgents } from "../../hooks/useCallingAgents";
 
 /**
- * Places one outbound Bolna call from the agent chosen in this control.
+ * Places one outbound call from the agent chosen in this control.
  * Does not change the campaign's default calling agent.
  */
 export default function TestCallControls({ disabled = false, compact = false }) {
@@ -45,7 +46,9 @@ export default function TestCallControls({ disabled = false, compact = false }) 
           : `Call queued with ${agentName}`
       );
     } catch (error) {
-      toast.error(error.response?.data?.detail || "Could not place the call");
+      toast.error(
+        sanitizeApiErrorMessage(error.response?.data?.detail) || "Could not place the call"
+      );
     } finally {
       setCalling(false);
     }

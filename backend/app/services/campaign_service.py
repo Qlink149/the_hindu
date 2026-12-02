@@ -12,9 +12,16 @@ from ..utils.campaign_stats import (
 )
 from ..models.campaign import CampaignCurrentResponse, LiveLeadStatus
 from .lead_service import LeadService
+from .bolna_agents import display_name_for_agent, is_allowed_agent_id
+from .bolna_push import post_one_lead_to_bolna
 from .futwork_push import post_one_lead_to_futwork
+from .vaanii_push import dial_lead_via_vaanii
 
 logger = logging.getLogger(__name__)
+
+
+class TestCallError(Exception):
+    """Calling engine rejected a test call; message is safe to show to the user."""
 
 BULK_FUTWORK_PUSH_MAX_LIMIT = 5000
 
@@ -34,8 +41,8 @@ def resolve_agent_name(agent_id: str) -> str:
     """
     if not agent_id:
         return ""
-    from .bolna_agents import display_name_for_agent
-
+    if settings.VAANII_CAMPAIGN_ID and agent_id == settings.VAANII_CAMPAIGN_ID:
+        return settings.VAANII_AGENT_NAME
     listed = display_name_for_agent(agent_id)
     if listed and listed != agent_id:
         return listed
@@ -57,7 +64,7 @@ def mask_futwork_agent_branding(name: Optional[str]) -> str:
     s = str(name).strip()
     if not s:
         return ""
-    if "futwork" in s.lower() or "bolna" in s.lower():
+    if any(vendor in s.lower() for vendor in ("futwork", "bolna", "vaanii")):
         return WHITELABEL_AGENT_DISPLAY_NAME
     return s
 
@@ -95,8 +102,25 @@ class CampaignService:
             {"$or": [{"futwork_campaign_id": fid}, {"id": fid}]},
             {"_id": 0},
         )
-        env_agent_id = (settings.BOLNA_AGENT_ID or settings.FUTWORK_AGENT_ID or "").strip()
-        env_agent_name = resolve_agent_name(env_agent_id)
+        env_agent_id = (settings.calling_agent_id or "").strip()
+        env_agent_name = (
+            settings.VAANII_AGENT_NAME if settings.vaanii_enabled else resolve_agent_name(env_agent_id)
+        )
+
+        if not doc and settings.vaanii_enabled:
+            doc = await self._migrate_campaign_to_vaanii(fid, env_agent_id, env_agent_name)
+
+        if doc and settings.vaanii_enabled and str(doc.get("agent_id") or "").strip() != env_agent_id:
+            await self.db.campaigns.update_one(
+                {"id": doc["id"]},
+                {"$set": {
+                    "agent_id": env_agent_id,
+                    "agent_name": env_agent_name,
+                    "agent": env_agent_name,
+                    "updated_at": datetime.utcnow(),
+                }},
+            )
+            doc.update({"agent_id": env_agent_id, "agent_name": env_agent_name, "agent": env_agent_name})
 
         if not doc:
             # Auto-create a placeholder campaign so the UI always has a campaign to render
@@ -140,6 +164,54 @@ class CampaignService:
                 doc["agent_name"] = env_agent_name
                 doc["agent"] = env_agent_name
 
+        return doc
+
+    async def _migrate_campaign_to_vaanii(
+        self,
+        vaanii_campaign_id: str,
+        agent_id: str,
+        agent_name: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Re-key the campaign previously bound to Bolna/Futwork so history and counters carry over."""
+        legacy_ids = [
+            i for i in ((settings.BOLNA_AGENT_ID or "").strip(), (settings.FUTWORK_CAMPAIGN_ID or "").strip()) if i
+        ]
+        if not legacy_ids:
+            return None
+        doc = await self.db.campaigns.find_one(
+            {"$or": [{"futwork_campaign_id": {"$in": legacy_ids}}, {"id": {"$in": legacy_ids}}]},
+            {"_id": 0},
+        )
+        if not doc:
+            return None
+        previous = str(doc.get("futwork_campaign_id") or "")
+        await self.db.campaigns.update_one(
+            {"id": doc["id"]},
+            {
+                "$set": {
+                    "futwork_campaign_id": vaanii_campaign_id,
+                    "calling_provider": "vaanii",
+                    "agent_id": agent_id,
+                    "agent_name": agent_name,
+                    "agent": agent_name,
+                    "updated_at": datetime.utcnow(),
+                },
+                "$addToSet": {"previous_calling_campaign_ids": previous},
+            },
+        )
+        logger.info(
+            "Migrated campaign %s from calling id %s to Vaanii campaign %s",
+            doc["id"],
+            previous,
+            vaanii_campaign_id,
+        )
+        doc.update({
+            "futwork_campaign_id": vaanii_campaign_id,
+            "calling_provider": "vaanii",
+            "agent_id": agent_id,
+            "agent_name": agent_name,
+            "agent": agent_name,
+        })
         return doc
 
     def _merge_live_status_dict(self, doc: Dict[str, Any]) -> Dict[str, int]:
@@ -191,7 +263,7 @@ class CampaignService:
 
         agent_id = (
             str(doc.get("agent_id", "") or "").strip()
-            or (settings.BOLNA_AGENT_ID or settings.FUTWORK_AGENT_ID or "").strip()
+            or (settings.calling_agent_id or "").strip()
         )
         agent_name = (
             doc.get("agent_name")
@@ -245,12 +317,14 @@ class CampaignService:
         return self.build_current_response(doc)
 
     async def place_test_call(self, phone: str, agent_id: str = "") -> Dict[str, Any]:
-        if not settings.bolna_enabled:
+        if not (settings.vaanii_enabled or settings.bolna_enabled):
             raise ValueError("calling_engine_not_configured")
-        from .bolna_agents import is_allowed_agent_id
 
         requested = (agent_id or "").strip()
-        if requested and not is_allowed_agent_id(requested):
+        if settings.vaanii_enabled:
+            if requested and requested != settings.VAANII_CAMPAIGN_ID:
+                raise ValueError("unknown_agent")
+        elif requested and not is_allowed_agent_id(requested):
             raise ValueError("unknown_agent")
         doc = await self.find_campaign_by_futwork_settings()
         campaign_id = str((doc or {}).get("id") or "") or None
@@ -270,15 +344,21 @@ class CampaignService:
                 "customer_name": "Test call",
             }
         async with httpx.AsyncClient(timeout=30.0) as http_client:
-            from .bolna_push import post_one_lead_to_bolna
-
-            ok, execution_id, err = await post_one_lead_to_bolna(
-                http_client,
-                self.db,
-                lead,
-                campaign_id=campaign_id,
-                agent_id=requested or None,
-            )
+            if settings.vaanii_enabled:
+                outcome = await dial_lead_via_vaanii(
+                    http_client, self.db, lead, campaign_id=campaign_id
+                )
+                if not outcome.ok:
+                    raise TestCallError(outcome.error or "call_failed")
+                ok, execution_id, err = True, outcome.call_id, ""
+            else:
+                ok, execution_id, err = await post_one_lead_to_bolna(
+                    http_client,
+                    self.db,
+                    lead,
+                    campaign_id=campaign_id,
+                    agent_id=requested or None,
+                )
         if not ok:
             raise ValueError(f"bolna_rejected:{err}" if err else "call_failed")
         return {
@@ -381,7 +461,16 @@ class CampaignService:
                     lead["upload_batch_name"] = batch_name
 
             campaign_id = await self._resolve_internal_campaign_id()
-            pushed, failed = await lead_svc.push_to_futwork(leads, campaign_id=campaign_id)
+
+            async def report_push_progress(done: int, pushed_so_far: int, failed_so_far: int) -> None:
+                await self.db.lead_upload_history.update_one(
+                    {"id": batch_id},
+                    {"$set": {"futwork_pushed": pushed_so_far, "futwork_failed": failed_so_far}},
+                )
+
+            pushed, failed = await lead_svc.push_to_futwork(
+                leads, campaign_id=campaign_id, progress=report_push_progress
+            )
             attempted = len(leads)
 
             update: Dict[str, Any] = {
@@ -390,6 +479,8 @@ class CampaignService:
                 "futwork_failed": failed,
                 "status": "completed",
             }
+            if lead_svc.last_push_error:
+                update["error_message"] = lead_svc.last_push_error
             if pushed <= 0 and attempted > 0:
                 update["status"] = "failed"
 
@@ -477,29 +568,23 @@ class CampaignService:
                 "still_failed": len(failed_leads),
             }
 
-        succeeded = 0
-        still_failed = 0
+        lead_svc = LeadService(self.db)
         try:
-            async with httpx.AsyncClient(timeout=30.0) as http_client:
-                for lead in failed_leads:
-                    ok = await self._push_one_lead_to_futwork(
-                        http_client,
-                        lead,
-                        campaign_id=campaign_id,
-                    )
-                    if ok:
-                        succeeded += 1
-                    else:
-                        still_failed += 1
+            succeeded, still_failed = await lead_svc.push_to_futwork(
+                failed_leads, campaign_id=campaign_id
+            )
         except Exception as e:
             logger.error("retry_failed_leads: unexpected error: %s", e, exc_info=True)
             raise
 
-        return {
+        result: Dict[str, Any] = {
             "retried": len(failed_leads),
             "succeeded": succeeded,
             "still_failed": still_failed,
         }
+        if lead_svc.last_push_error:
+            result["error"] = lead_svc.last_push_error
+        return result
 
     async def create_campaign(self, name: str, agent_id: str, audience_filters: Dict[str, Any]) -> Dict[str, Any]:
         # 1. Build Audience Query
@@ -525,7 +610,7 @@ class CampaignService:
             raise ValueError("No leads found matching the selected filters")
 
         campaign_uuid = str(uuid.uuid4())
-        lead_ids = [lid for l in leads_to_push if l.get("id")]
+        lead_ids = [l["id"] for l in leads_to_push if l.get("id")]
         if lead_ids:
             await self.db.leads.update_many(
                 {"id": {"$in": lead_ids}},
@@ -542,20 +627,9 @@ class CampaignService:
         futwork_status = "scheduled"
         if settings.calling_engine_ready:
             try:
-                pushed = 0
-                failed = 0
-
-                async with httpx.AsyncClient(timeout=30.0) as http_client:
-                    for lead in leads_to_push:
-                        ok = await self._push_one_lead_to_futwork(
-                            http_client,
-                            lead,
-                            campaign_id=campaign_uuid,
-                        )
-                        if ok:
-                            pushed += 1
-                        else:
-                            failed += 1
+                pushed, failed = await LeadService(self.db).push_to_futwork(
+                    leads_to_push, campaign_id=campaign_uuid
+                )
 
                 logger.info(
                     "Calling engine push: pushed=%s, failed=%s, campaign=%s",
