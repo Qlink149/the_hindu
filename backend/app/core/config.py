@@ -57,7 +57,10 @@ class Settings:
     VAANII_AUTO_REGISTER_WEBHOOK: str = os.environ.get(
         "VAANII_AUTO_REGISTER_WEBHOOK", "true"
     ).strip().lower()
-    VAANII_AGENT_NAME: str = os.environ.get("VAANII_AGENT_NAME", "Hindu- Pre Event").strip() or "Hindu- Pre Event"
+    VAANII_AGENT_NAME: str = (
+        os.environ.get("VAANII_AGENT_NAME", "Hindu Bangalore Expo Agent").strip()
+        or "Hindu Bangalore Expo Agent"
+    )
     # immediate: create lead (manual) then POST /calls/make. auto: let Vaanii's campaign scheduler dial.
     VAANII_DIAL_MODE: str = os.environ.get("VAANII_DIAL_MODE", "immediate").strip().lower() or "immediate"
     VAANII_PUSH_CONCURRENCY: str = os.environ.get("VAANII_PUSH_CONCURRENCY", "5").strip()

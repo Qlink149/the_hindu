@@ -110,7 +110,10 @@ class CampaignService:
         if not doc and settings.vaanii_enabled:
             doc = await self._migrate_campaign_to_vaanii(fid, env_agent_id, env_agent_name)
 
-        if doc and settings.vaanii_enabled and str(doc.get("agent_id") or "").strip() != env_agent_id:
+        if doc and settings.vaanii_enabled and (
+            str(doc.get("agent_id") or "").strip() != env_agent_id
+            or str(doc.get("agent_name") or "").strip() != env_agent_name
+        ):
             await self.db.campaigns.update_one(
                 {"id": doc["id"]},
                 {"$set": {
@@ -361,6 +364,10 @@ class CampaignService:
                 )
         if not ok:
             raise ValueError(f"bolna_rejected:{err}" if err else "call_failed")
+        if execution_id:
+            await self.db.call_history.update_one(
+                {"id": execution_id}, {"$set": {"is_test_call": True}}
+            )
         return {
             "status": "queued",
             "execution_id": execution_id or "",

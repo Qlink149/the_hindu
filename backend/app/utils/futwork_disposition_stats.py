@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
 from .bolna_disposition import bolna_confidence_paths, bolna_leaf_paths
+from .expo_agents import EXCLUDE_TEST_CALLS, call_agent_clause
 
 _IST = ZoneInfo("Asia/Kolkata")
 
@@ -125,7 +126,7 @@ def build_call_history_match_query(
     Note: `days` uses UTC cutoff on call created_at (mirrors lead build_base_query).
     Custom dates use IST calendar-day bounds (mirrors AI Calling call-history APIs).
     """
-    parts: List[Dict[str, Any]] = []
+    parts: List[Dict[str, Any]] = [dict(EXCLUDE_TEST_CALLS)]
 
     if days:
         cutoff = datetime.utcnow() - timedelta(days=days)
@@ -135,9 +136,9 @@ def build_call_history_match_query(
         if date_clause:
             parts.append(date_clause)
 
-    aid = (agent_id or "").strip()
-    if aid and aid != "all":
-        parts.append({"agent_id": aid})
+    agent_clause = call_agent_clause(agent_id)
+    if agent_clause:
+        parts.append(agent_clause)
 
     if lead_ids or mobile_digits_list:
         ors: List[Dict[str, Any]] = []

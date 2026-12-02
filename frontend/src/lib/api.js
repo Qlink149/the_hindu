@@ -127,6 +127,7 @@ export const campaignsAPI = {
 
 export const agentsAPI = {
   list: () => api.get("/agents"),
+  listFilters: () => api.get("/agents/filters"),
 };
 
 export const leadsAPI = {

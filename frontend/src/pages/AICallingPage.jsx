@@ -41,7 +41,7 @@ import LoadingOverlay from "../components/loading/LoadingOverlay";
 import { api, campaignsAPI, downloadAuthenticatedFile } from "../lib/api";
 import AgentSelect from "../components/shared/AgentSelect";
 import TestCallControls from "../components/shared/TestCallControls";
-import { useCallingAgents } from "../hooks/useCallingAgents";
+import { useFilterAgents } from "../hooks/useFilterAgents";
 import { useDebouncedValue } from "../hooks/useDebouncedValue";
 import {
   buildCallHistoryDateParams,
@@ -265,7 +265,7 @@ const AICallingPage = () => {
   const {
     agents,
     loading: agentsLoading,
-  } = useCallingAgents();
+  } = useFilterAgents();
   const [agentFilter, setAgentFilter] = useState("all");
 
   // Virtual list scroll container

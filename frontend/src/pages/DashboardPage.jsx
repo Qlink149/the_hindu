@@ -47,7 +47,7 @@ import {
 } from "../components/ui/tooltip";
 import { isFeatureLocked, SHOW_PROJECT_DISTRIBUTION, navigateToVirtualCustomer } from "../lib/featureAccess";
 import AgentSelect from "../components/shared/AgentSelect";
-import { useCallingAgents } from "../hooks/useCallingAgents";
+import { useFilterAgents } from "../hooks/useFilterAgents";
 
 const LEAD_CRITERIA = {
   attending: {
@@ -124,7 +124,7 @@ const DashboardPage = () => {
   const {
     agents,
     loading: agentsLoading,
-  } = useCallingAgents();
+  } = useFilterAgents();
 
   const timeFilters = [
     { value: "7", label: "7 Days" },

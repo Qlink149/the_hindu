@@ -46,6 +46,7 @@ from app.utils.bolna_disposition import (
     call_match_quality,
     extract_bolna_disposition,
 )
+from app.utils.expo_agents import EXCLUDE_TEST_CALLS, call_agent_clause
 from app.utils.webhook_lead import is_placeholder_customer_name
 
 AGENT_ACTIVE_DISPOSITIONS = ["Attending", "Not Attending"]
@@ -465,8 +466,9 @@ def _call_history_filter_query(
         parts.append({"mobile_digits": mobile_digits})
     if campaign and campaign != "all":
         parts.append({"campaign": campaign})
-    if agent_id and agent_id != "all":
-        parts.append({"agent_id": agent_id})
+    agent_clause = call_agent_clause(agent_id)
+    if agent_clause:
+        parts.append(agent_clause)
     if disposition and disposition != "all":
         parts.append(_futwork_disposition_exact(canonical_disposition_label(disposition)))
     if status and status != "all":
@@ -726,8 +728,9 @@ async def _list_batch_lead_call_rows(
 
     lead_ids = [str(l.get("id") or "") for l in leads if l.get("id")]
     call_filter: Dict[str, Any] = {"upload_batch_id": uid}
-    if agent_id and agent_id != "all":
-        call_filter = {"$and": [call_filter, {"agent_id": agent_id}]}
+    agent_clause = call_agent_clause(agent_id)
+    if agent_clause:
+        call_filter = {"$and": [call_filter, agent_clause]}
     call_docs = await db.call_history.find(
         call_filter,
         {"_id": 0},
@@ -869,9 +872,7 @@ async def get_call_history_filters(agent_id: str = None, db=Depends(get_db)):
             )
         )
 
-        match: Dict[str, Any] = {}
-        if agent_id and agent_id != "all":
-            match["agent_id"] = agent_id
+        match: Dict[str, Any] = call_agent_clause(agent_id) or {}
         statuses = sorted(
             {
                 s
@@ -926,6 +927,7 @@ async def get_call_history_summary(
             agent_id=agent_id,
             lead_id_clause=lead_clause,
         )
+        base = _and_queries(base, EXCLUDE_TEST_CALLS)
         total = await db.call_history.count_documents(base)
 
         completed_q = _and_queries(
@@ -1001,7 +1003,11 @@ async def get_call_history_ai_batch_summary(
             agent_id=agent_id,
         )
         # Only consider calls with structured extraction present
-        base = _and_queries(base, {"structured_extraction.disposition": {"$exists": True, "$ne": ""}})
+        base = _and_queries(
+            base,
+            EXCLUDE_TEST_CALLS,
+            {"structured_extraction.disposition": {"$exists": True, "$ne": ""}},
+        )
 
         total = await db.call_history.count_documents(base)
         if total == 0:

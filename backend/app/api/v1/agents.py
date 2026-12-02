@@ -6,6 +6,7 @@ from fastapi import APIRouter
 
 from ...core.config import settings
 from ...services.calling_agents import list_calling_agents
+from ...utils.expo_agents import list_expo_filter_agents
 
 router = APIRouter()
 
@@ -17,3 +18,9 @@ async def list_agents():
     if not settings.calling_engine_ready:
         return []
     return await list_calling_agents()
+
+
+@router.get("/filters", response_model=List[Dict[str, Any]])
+async def list_filter_agents():
+    """Per-expo agents for Dashboard / AI Calling filters (includes past, non-dialable expos)."""
+    return list_expo_filter_agents()
