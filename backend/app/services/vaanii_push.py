@@ -11,6 +11,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 import httpx
 
 from ..core.config import settings
+from ..utils.vaanii_calls import CALL_ENGINE_PROVIDER, scrub_vendor_name
 from ..utils.webhook_lead import is_placeholder_customer_name
 from .bolna_push import (
     display_name_for_lead,
@@ -92,21 +93,21 @@ def vaanii_custom_fields(lead: Dict[str, Any]) -> Dict[str, str]:
 def _classify_fatal(err: VaaniiError, *, during: str) -> str:
     """Return a user-facing reason when the error will fail every remaining lead too."""
     if err.status_code == 401:
-        return "Vaanii rejected the API key (401). Check VAANII_API_KEY."
+        return "Calling engine rejected the API key (401). Check the calling engine API key."
     if err.status_code == 403:
-        return f"Vaanii refused the request (403): {err.detail or 'account not allowed to dial'}"
+        return f"Calling engine refused the request (403): {scrub_vendor_name(err.detail) or 'account not allowed to dial'}"
     if err.is_credit_error:
-        return "Vaanii account is out of credits (402). Top up and retry failed leads."
+        return "Calling engine account is out of credits (402). Top up and retry failed leads."
     if during == "create" and err.is_campaign_not_found:
-        return "Vaanii campaign not found. Check VAANII_CAMPAIGN_ID."
+        return "Calling engine campaign not found. Check the calling engine campaign ID."
     if err.status_code == 0 and "not configured" in err.detail:
-        return err.detail
+        return "Calling engine is not configured."
     return ""
 
 
 def _short_error(err: VaaniiError) -> str:
     code = f"HTTP {err.status_code}" if err.status_code else "network"
-    return f"{code}: {err.detail}"[:300] if err.detail else code
+    return f"{code}: {scrub_vendor_name(err.detail)}"[:300] if err.detail else code
 
 
 async def _save_lead_sync(
@@ -137,8 +138,8 @@ async def _ensure_vaanii_lead(
     schedule_mode: str,
 ) -> Tuple[str, bool]:
     """Return (vaanii_lead_id, created_now). Raises VaaniiError."""
-    stored_id = str(lead.get("vaanii_lead_id") or "").strip()
-    if stored_id and str(lead.get("vaanii_campaign_id") or "") == vaanii_campaign_id:
+    stored_id = str(lead.get("engine_lead_id") or "").strip()
+    if stored_id and str(lead.get("engine_campaign_id") or "") == vaanii_campaign_id:
         return stored_id, False
 
     custom_fields = vaanii_custom_fields(lead)
@@ -198,7 +199,7 @@ async def dial_lead_via_vaanii(
 
     first_name = vaanii_first_name(lead)
     auto_mode = settings.vaanii_dial_mode == "auto"
-    sync_base: Dict[str, Any] = {"vaanii_campaign_id": vaanii_campaign_id}
+    sync_base: Dict[str, Any] = {"engine_campaign_id": vaanii_campaign_id}
     if campaign_id:
         sync_base["campaign_id"] = campaign_id
 
@@ -214,7 +215,7 @@ async def dial_lead_via_vaanii(
         )
         patch = {**sync_base, "futwork_sync_status": "failed", "futwork_sync_error": message}
         if vaanii_lead_id:
-            patch["vaanii_lead_id"] = vaanii_lead_id
+            patch["engine_lead_id"] = vaanii_lead_id
             patch["futwork_lead_id"] = vaanii_lead_id
         await _save_lead_sync(db, lead, phone10, patch)
         return VaaniiDialOutcome(
@@ -239,9 +240,9 @@ async def dial_lead_via_vaanii(
 
     lead_patch: Dict[str, Any] = {
         **sync_base,
-        "vaanii_lead_id": vaanii_lead_id,
+        "engine_lead_id": vaanii_lead_id,
         "futwork_lead_id": vaanii_lead_id,
-        "vaanii_first_name": first_name,
+        "engine_first_name": first_name,
     }
 
     if auto_mode and created:
@@ -260,7 +261,7 @@ async def dial_lead_via_vaanii(
         if not stale_reference:
             return await fail(e, "dial", vaanii_lead_id)
         # Lead was deleted on Vaanii since we stored its id: recreate once and redial.
-        stale_lead = {**lead, "vaanii_lead_id": "", "vaanii_campaign_id": ""}
+        stale_lead = {**lead, "engine_lead_id": "", "engine_campaign_id": ""}
         try:
             vaanii_lead_id, _ = await _ensure_vaanii_lead(
                 http,
@@ -271,7 +272,7 @@ async def dial_lead_via_vaanii(
                 first_name=first_name,
                 schedule_mode="manual",
             )
-            lead_patch["vaanii_lead_id"] = vaanii_lead_id
+            lead_patch["engine_lead_id"] = vaanii_lead_id
             lead_patch["futwork_lead_id"] = vaanii_lead_id
             call = await make_call(vaanii_lead_id, client=http)
         except VaaniiError as e2:
@@ -286,7 +287,7 @@ async def dial_lead_via_vaanii(
             **lead_patch,
             "futwork_sync_status": "pushed",
             "futwork_sync_error": "",
-            "vaanii_last_call_id": call_id,
+            "engine_last_call_id": call_id,
         },
     )
     if call_id:
@@ -296,7 +297,7 @@ async def dial_lead_via_vaanii(
             execution_id=call_id,
             agent_id=vaanii_campaign_id,
             campaign_id=vaanii_campaign_id,
-            provider="vaanii",
+            provider=CALL_ENGINE_PROVIDER,
             from_number="",
         )
     logger.info(
@@ -351,7 +352,7 @@ async def push_leads_to_vaanii(
                     outcome = await dial_lead_via_vaanii(http, db, lead, campaign_id=campaign_id)
                 except Exception as e:
                     logger.exception("Vaanii dial crashed | lead=%s", lead.get("id"))
-                    outcome = VaaniiDialOutcome(ok=False, error=f"unexpected error: {e}")
+                    outcome = VaaniiDialOutcome(ok=False, error=f"unexpected error: {scrub_vendor_name(e)}")
         async with lock:
             state["done"] += 1
             if outcome.ok:
@@ -369,7 +370,7 @@ async def push_leads_to_vaanii(
                     and state["consecutive_failures"] >= _CIRCUIT_BREAKER_FAILURES
                 ):
                     result.fatal_reason = (
-                        f"Stopped after {_CIRCUIT_BREAKER_FAILURES} consecutive Vaanii failures "
+                        f"Stopped after {_CIRCUIT_BREAKER_FAILURES} consecutive calling engine failures "
                         f"(last: {outcome.error or 'unknown'})"
                     )
             should_report = state["done"] % _PROGRESS_EVERY == 0

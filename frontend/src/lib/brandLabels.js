@@ -14,26 +14,26 @@ export function mapLeadSourceLabel(raw) {
   const s = String(raw || "").trim();
   if (!s) return "Direct";
   if (SOURCE_LABELS[s]) return SOURCE_LABELS[s];
-  if (/futwork|bolna|vaanii/i.test(s)) return "Calling Engine";
+  if (/futwork|bolna/i.test(s)) return "Calling Engine";
   return s;
 }
 
 /** Replace vendor name in API error messages shown in toasts. */
 export function sanitizeApiErrorMessage(message) {
   if (message == null || message === "") return message;
-  return String(message).replace(/\b(?:Futwork|Bolna|Vaanii)\b/gi, CALLING_ENGINE_NAME);
+  return String(message).replace(/\b(?:Futwork|Bolna)\b/gi, CALLING_ENGINE_NAME);
 }
 
 /** White-label notification title/message text (bell + notifications page). */
 export function sanitizeNotificationText(text) {
   if (text == null || text === "") return text ?? "";
   let s = String(text);
-  s = s.replace(/\b(?:Futwork|Bolna|Vaanii)\s+Agent\b/gi, BRAND.aiAgentLabel);
+  s = s.replace(/\b(?:Futwork|Bolna)\s+Agent\b/gi, BRAND.aiAgentLabel);
   for (const [key, label] of Object.entries(SOURCE_LABELS)) {
     s = s.replace(new RegExp(key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), label);
   }
   s = s.replace(/\bfutwork_orphan_call\b/gi, "Inbound Call");
-  s = s.replace(/\b(?:Futwork|Bolna|Vaanii)\b/gi, CALLING_ENGINE_NAME);
+  s = s.replace(/\b(?:Futwork|Bolna)\b/gi, CALLING_ENGINE_NAME);
   return s;
 }
 

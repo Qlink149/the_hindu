@@ -3,10 +3,27 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 from typing import Any, Dict, List
 
 from ..core.config import settings
 from .bolna_disposition import disposition_from_summary, extract_bolna_disposition
+
+# Stored on call_history / campaigns and returned to the client, so it must never name the vendor.
+CALL_ENGINE_PROVIDER = "clara"
+RECORDING_ROUTE = "/api/webhooks/call-recording"
+
+# "2026-12-02T09:47:32.771+00:00:- assistant: [cache_hit] Hello"
+_TRANSCRIPT_LINE = re.compile(r"^\s*(?:\d{4}-\d{2}-\d{2}T[\d:.+\-Z]+:-\s*)?([A-Za-z_]+)\s*:\s*(.*)$")
+_TRANSCRIPT_TAGS = re.compile(r"\[[a-z_]+\]\s*")
+_CUSTOMER_ROLES = frozenset({"user", "customer", "human", "lead"})
+_AGENT_ROLES = frozenset({"assistant", "agent", "bot", "ai"})
+_VENDOR_NAME = re.compile(r"vaanii(?:\s*ai)?", re.IGNORECASE)
+
+
+def scrub_vendor_name(text: str, replacement: str = "calling engine") -> str:
+    """For any vendor text that may be stored or shown to the client (errors, transcripts)."""
+    return _VENDOR_NAME.sub(replacement, str(text or ""))
 
 _CALL_WRAPPER_KEYS = ("call", "data", "payload", "result", "call_data")
 _CALL_ID_KEYS = ("call_id", "callId", "id")
@@ -93,7 +110,7 @@ def _safe_int(value: Any) -> int:
 def vaanii_transcript(call: Dict[str, Any]) -> str:
     raw = call.get("transcript")
     if isinstance(raw, str):
-        return raw.strip()
+        return clean_engine_transcript(raw)
     if isinstance(raw, list):
         lines: List[str] = []
         for turn in raw:
@@ -105,10 +122,28 @@ def vaanii_transcript(call: Dict[str, Any]) -> str:
             text = _first_str(turn.get("text"), turn.get("content"), turn.get("message"))
             if not text:
                 continue
-            label = "Customer" if role in ("user", "customer", "human", "lead") else "Agent"
-            lines.append(f"{label}: {text}")
-        return "\n".join(lines)
+            label = "Customer" if role in _CUSTOMER_ROLES else "Agent"
+            lines.append(f"{label}: {_TRANSCRIPT_TAGS.sub('', text).strip()}")
+        return scrub_vendor_name("\n".join(lines), "Clara AI")
     return ""
+
+
+def clean_engine_transcript(text: str) -> str:
+    """Drop per-turn timestamps and engine debug tags; label turns Agent / Customer."""
+    lines: List[str] = []
+    for line in str(text or "").splitlines():
+        if not line.strip():
+            continue
+        m = _TRANSCRIPT_LINE.match(line)
+        role = (m.group(1).lower() if m else "")
+        if m and (role in _CUSTOMER_ROLES or role in _AGENT_ROLES):
+            label = "Customer" if role in _CUSTOMER_ROLES else "Agent"
+            body = _TRANSCRIPT_TAGS.sub("", m.group(2)).strip()
+            if body:
+                lines.append(f"{label}: {body}")
+        else:
+            lines.append(_TRANSCRIPT_TAGS.sub("", line).strip())
+    return scrub_vendor_name("\n".join(lines), "Clara AI")
 
 
 def vaanii_extracted_data(call: Dict[str, Any]) -> Dict[str, Any]:
@@ -123,7 +158,17 @@ def vaanii_extracted_data(call: Dict[str, Any]) -> Dict[str, Any]:
     summary = _first_str(call.get("summary"))
     if summary and not extracted.get("summary"):
         extracted["summary"] = summary
-    return extracted
+    return _scrub_strings(extracted)
+
+
+def _scrub_strings(value: Any) -> Any:
+    if isinstance(value, str):
+        return scrub_vendor_name(value, "Clara AI")
+    if isinstance(value, dict):
+        return {k: _scrub_strings(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_scrub_strings(v) for v in value]
+    return value
 
 
 def _attendance_from_value(value: Any) -> str:
@@ -171,7 +216,7 @@ def vaanii_recording_url(call: Dict[str, Any]) -> str:
         return ""
     public = (settings.PUBLIC_API_URL or "").strip().rstrip("/")
     if public:
-        return f"{public}/api/webhooks/vaanii/recording/{call_id}?sig={recording_signature(call_id)}"
+        return f"{public}{RECORDING_ROUTE}/{call_id}?sig={recording_signature(call_id)}"
     return audio if audio.startswith(("http://", "https://")) else ""
 
 
@@ -202,7 +247,7 @@ def normalize_vaanii_call(call: Dict[str, Any]) -> Dict[str, Any]:
             "recordingUrl": vaanii_recording_url(call),
             "toNumber": phone,
             "fromNumber": _first_str(call.get("from_number")),
-            "provider": "vaanii",
+            "provider": CALL_ENGINE_PROVIDER,
             "providerCallId": call_id,
         },
         "contextDetails": {

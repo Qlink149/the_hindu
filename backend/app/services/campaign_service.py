@@ -11,6 +11,7 @@ from ..utils.campaign_stats import (
     map_stored_call_to_live_key,
 )
 from ..models.campaign import CampaignCurrentResponse, LiveLeadStatus
+from ..utils.vaanii_calls import CALL_ENGINE_PROVIDER
 from .lead_service import LeadService
 from .bolna_agents import display_name_for_agent, is_allowed_agent_id
 from .bolna_push import post_one_lead_to_bolna
@@ -193,7 +194,7 @@ class CampaignService:
             {
                 "$set": {
                     "futwork_campaign_id": vaanii_campaign_id,
-                    "calling_provider": "vaanii",
+                    "calling_provider": CALL_ENGINE_PROVIDER,
                     "agent_id": agent_id,
                     "agent_name": agent_name,
                     "agent": agent_name,
@@ -210,7 +211,7 @@ class CampaignService:
         )
         doc.update({
             "futwork_campaign_id": vaanii_campaign_id,
-            "calling_provider": "vaanii",
+            "calling_provider": CALL_ENGINE_PROVIDER,
             "agent_id": agent_id,
             "agent_name": agent_name,
             "agent": agent_name,

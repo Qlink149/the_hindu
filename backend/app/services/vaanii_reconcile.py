@@ -12,7 +12,7 @@ import httpx
 from ..core.config import settings
 from ..core.database import db_instance
 from ..utils.campaign_stats import is_terminal_status
-from ..utils.vaanii_calls import vaanii_call_id, vaanii_status_raw
+from ..utils.vaanii_calls import CALL_ENGINE_PROVIDER, vaanii_call_id, vaanii_status_raw
 from .vaanii_client import VaaniiError, get_call, list_call_history
 
 logger = logging.getLogger(__name__)
@@ -49,7 +49,7 @@ def _parse_dt(value: Any) -> Optional[datetime]:
 async def _refresh_pending_rows(db, ingest: IngestFn, http: httpx.AsyncClient, seen: Set[str]) -> int:
     now = datetime.utcnow()
     query = {
-        "provider": "vaanii",
+        "provider": CALL_ENGINE_PROVIDER,
         "created_at": {"$gte": now - _MAX_AGE, "$lte": now - _MIN_AGE},
         "$or": [
             {"status": {"$in": _PENDING_STATUSES}},

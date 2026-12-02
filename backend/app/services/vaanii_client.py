@@ -25,7 +25,8 @@ class VaaniiError(Exception):
         self.status_code = int(status_code or 0)
         self.detail = str(detail or "").strip()
         self.path = path
-        super().__init__(f"Vaanii {path} -> {self.status_code}: {self.detail}")
+        # Exception text can end up in stored lead / upload errors the client sees.
+        super().__init__(f"Calling engine {path} -> {self.status_code}: {self.detail}")
 
     @property
     def _detail_lower(self) -> str:
@@ -113,7 +114,7 @@ async def vaanii_request(
     timeout means Vaanii may already be dialing, so retrying could double-dial.
     """
     if not settings.VAANII_API_KEY:
-        raise VaaniiError(0, "VAANII_API_KEY is not configured", path)
+        raise VaaniiError(0, "calling engine API key is not configured", path)
     url = f"{_base_url()}{path}"
     clean_params = {k: v for k, v in (params or {}).items() if v not in (None, "")}
     owns_client = client is None

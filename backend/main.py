@@ -47,6 +47,7 @@ from app.utils.bolna_disposition import (
     extract_bolna_disposition,
 )
 from app.utils.expo_agents import EXCLUDE_TEST_CALLS, call_agent_clause
+from app.utils.vaanii_calls import CALL_ENGINE_PROVIDER
 from app.utils.webhook_lead import is_placeholder_customer_name
 
 AGENT_ACTIVE_DISPOSITIONS = ["Attending", "Not Attending"]
@@ -160,7 +161,7 @@ async def root():
 @app.api_route("/health", methods=["GET", "HEAD"])
 async def health_check():
     calling = {
-        "provider": settings.calling_provider or None,
+        "provider": CALL_ENGINE_PROVIDER if settings.calling_engine_ready else None,
         "configured": settings.calling_engine_ready,
         "agent_id": settings.calling_agent_id or None,
     }

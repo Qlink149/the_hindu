@@ -4,8 +4,9 @@ import json
 import logging
 from typing import Any, Dict, List, Optional
 
+import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import Response, StreamingResponse
 
 from ...core.config import settings
 from ...core.database import get_db
@@ -852,7 +853,7 @@ async def ingest_vaanii_call(db, call: Dict[str, Any]) -> Dict[str, Any]:
             vaanii_lead_id = normalized["leadId"]
             if vaanii_lead_id and not recipient.get("lead_id"):
                 crm_lead = await db.leads.find_one(
-                    {"vaanii_lead_id": vaanii_lead_id},
+                    {"engine_lead_id": vaanii_lead_id},
                     {"_id": 0, "id": 1, "upload_batch_id": 1, "upload_batch_name": 1},
                 )
                 if crm_lead:
@@ -947,9 +948,17 @@ async def vaanii_webhook(
     return {"status": "ok", "results": results}
 
 
-@router.get("/vaanii/recording/{call_id}")
-async def vaanii_recording(call_id: str, sig: str = Query(""), download: bool = False):
-    """Signed, login-free recording link for <audio> tags; redirects to Vaanii's fresh GCS URL."""
+_RECORDING_PASSTHROUGH_HEADERS = ("content-length", "content-range", "accept-ranges")
+
+
+@router.get("/call-recording/{call_id}")
+async def call_recording(call_id: str, request: Request, sig: str = Query(""), download: bool = False):
+    """
+    Signed, login-free recording link for <audio> tags.
+
+    Audio is streamed through this API rather than redirected, because the upstream
+    signed URL names the calling vendor's storage bucket.
+    """
     if not sig or not hmac.compare_digest(sig, recording_signature(call_id)):
         raise HTTPException(status_code=404, detail="Recording not found")
     if not settings.VAANII_API_KEY:
@@ -960,15 +969,45 @@ async def vaanii_recording(call_id: str, sig: str = Query(""), download: bool = 
         logger.exception("Vaanii recording fetch failed | call_id=%s", call_id)
         raise HTTPException(status_code=502, detail="Recording temporarily unavailable")
 
-    no_store = {"Cache-Control": "no-store"}
+    headers = {"Cache-Control": "no-store"}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="call-recording-{call_id[:8]}.wav"'
     location = upstream.headers.get("location")
     if upstream.is_redirect and location:
-        return RedirectResponse(location, status_code=307, headers=no_store)
+        client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0))
+        range_header = request.headers.get("range")
+        audio = await client.send(
+            client.build_request("GET", location, headers={"Range": range_header} if range_header else {}),
+            stream=True,
+        )
+        if audio.status_code not in (200, 206):
+            await audio.aclose()
+            await client.aclose()
+            logger.warning("Vaanii recording storage %s | call_id=%s", audio.status_code, call_id)
+            raise HTTPException(status_code=502, detail="Recording temporarily unavailable")
+
+        async def body():
+            try:
+                async for chunk in audio.aiter_bytes():
+                    yield chunk
+            finally:
+                await audio.aclose()
+                await client.aclose()
+
+        for key in _RECORDING_PASSTHROUGH_HEADERS:
+            if audio.headers.get(key):
+                headers[key] = audio.headers[key]
+        return StreamingResponse(
+            body(),
+            status_code=audio.status_code,
+            media_type=audio.headers.get("content-type") or "audio/wav",
+            headers=headers,
+        )
     if upstream.status_code == 200 and upstream.content:
         return Response(
             content=upstream.content,
             media_type=upstream.headers.get("content-type") or "audio/mpeg",
-            headers=no_store,
+            headers=headers,
         )
     if upstream.status_code == 404:
         raise HTTPException(status_code=404, detail="Recording not found")

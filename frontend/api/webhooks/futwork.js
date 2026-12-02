@@ -1,3 +1,3 @@
 // Calling-engine webhooks are handled by the FastAPI backend:
-//   POST /api/webhooks/vaanii  (registered on the Vaanii campaign automatically at boot)
+//   calling-engine post-call webhook (registered on the engine campaign automatically at boot)
 //   POST /api/webhooks/bolna   (legacy)
