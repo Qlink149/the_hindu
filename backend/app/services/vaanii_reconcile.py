@@ -19,6 +19,10 @@ logger = logging.getLogger(__name__)
 
 IngestFn = Callable[[Any, Dict[str, Any]], Awaitable[Dict[str, Any]]]
 
+
+def _applied(result: Dict[str, Any]) -> bool:
+    return result.get("status") == "ok" and not result.get("duplicate")
+
 _PENDING_STATUSES = ["queued", "initiated", "ringing", "in-progress", "scheduled", ""]
 _MIN_AGE = timedelta(minutes=2)
 _MAX_AGE = timedelta(hours=24)
@@ -74,8 +78,7 @@ async def _refresh_pending_rows(db, ingest: IngestFn, http: httpx.AsyncClient, s
             else:
                 logger.warning("Vaanii reconcile fetch failed | call_id=%s | %s", call_id, e)
             continue
-        if is_terminal_status(vaanii_status_raw(call)):
-            await ingest(db, call)
+        if is_terminal_status(vaanii_status_raw(call)) and _applied(await ingest(db, call)):
             updated += 1
     return updated
 
@@ -110,8 +113,8 @@ async def _sweep_recent_history(db, ingest: IngestFn, http: httpx.AsyncClient, s
             except VaaniiError as e:
                 logger.warning("Vaanii history refetch failed | call_id=%s | %s", call_id, e)
                 continue
-            await ingest(db, call)
-            updated += 1
+            if _applied(await ingest(db, call)):
+                updated += 1
         if reached_old or len(rows) < 100:
             break
     return updated

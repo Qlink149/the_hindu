@@ -62,6 +62,22 @@ _CALL_EXPORT_COLUMNS = [
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+
+class _MaskQueryTokenFilter(logging.Filter):
+    """Vaanii can only authenticate webhooks via ?token=, so keep it out of access logs."""
+
+    _TOKEN_RE = re.compile(r"(token=)[^&\s]+")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                self._TOKEN_RE.sub(r"\1***", a) if isinstance(a, str) else a for a in record.args
+            )
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_MaskQueryTokenFilter())
+
 app = FastAPI(title=settings.PROJECT_NAME)
 
 # CORS — allow all origins in development
