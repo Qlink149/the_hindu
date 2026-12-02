@@ -12,6 +12,7 @@ from ...core.config import settings
 from ...core.database import get_db
 from ...services.vaanii_client import VaaniiError, fetch_call_audio, get_call
 from ...utils.vaanii_calls import (
+    finalize_vaanii_status,
     normalize_vaanii_call,
     recording_signature,
     unwrap_vaanii_call,
@@ -939,6 +940,7 @@ async def vaanii_webhook(
                     results.append({"status": "ignored", "reason": "call not found", "call_sid": call_id})
                     continue
                 logger.warning("Vaanii call refetch failed, using webhook body | call_id=%s | %s", call_id, e)
+        call = finalize_vaanii_status(call, event=item.get("event", "") if isinstance(item, dict) else "")
         try:
             results.append(await ingest_vaanii_call(db, call))
         except Exception:

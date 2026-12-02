@@ -4,10 +4,12 @@ from __future__ import annotations
 import hashlib
 import hmac
 import re
-from typing import Any, Dict, List
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional
 
 from ..core.config import settings
 from .bolna_disposition import disposition_from_summary, extract_bolna_disposition
+from .campaign_stats import is_terminal_status
 
 # Stored on call_history / campaigns and returned to the client, so it must never name the vendor.
 CALL_ENGINE_PROVIDER = "clara"
@@ -35,6 +37,10 @@ _FAILED_OUTCOMES = frozenset({"failed", "error", "rejected", "invalid", "cancell
 _FINISHED_STATUSES = frozenset({"completed", "complete", "ended", "finished", "done", "processed"})
 _LIVE_STATUSES = frozenset({"in-progress", "inprogress", "ongoing", "active", "connected", "answered"})
 _QUEUED_STATUSES = frozenset({"ready", "pending", "queued", "scheduled", "created", "new"})
+_FINISHED_EVENTS = frozenset({"call.completed", "call.ended", "call.analysed", "call.analyzed"})
+_FAILED_EVENTS = frozenset({"call.failed"})
+# Campaign calls are capped at 10 minutes, so a call this old cannot still be live.
+STALE_LIVE_CALL_AGE = timedelta(minutes=20)
 
 _ATTENDING_VALUES = frozenset({"attending", "will attend", "yes", "confirmed", "true"})
 _NOT_ATTENDING_VALUES = frozenset({"not attending", "not-attending", "will not attend", "no", "declined", "false"})
@@ -98,6 +104,25 @@ def vaanii_status_raw(call: Dict[str, Any]) -> str:
     if status in ("initiated", "dialing", "calling"):
         return "initiated"
     return "queued"
+
+
+def finalize_vaanii_status(
+    call: Dict[str, Any],
+    *,
+    event: str = "",
+    created_at: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """The engine's call record can stay "in_progress"/"pending" after the call has ended,
+    so a finished webhook event, or a call older than any allowed call length, wins."""
+    if is_terminal_status(vaanii_status_raw(call)):
+        return call
+    event = str(event or "").strip().lower()
+    if event in _FAILED_EVENTS:
+        return {**call, "status": "failed"}
+    stale = created_at is not None and datetime.utcnow() - created_at > STALE_LIVE_CALL_AGE
+    if event in _FINISHED_EVENTS or stale:
+        return {**call, "status": "completed"}
+    return call
 
 
 def _safe_int(value: Any) -> int:

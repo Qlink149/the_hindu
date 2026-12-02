@@ -12,7 +12,12 @@ import httpx
 from ..core.config import settings
 from ..core.database import db_instance
 from ..utils.campaign_stats import is_terminal_status
-from ..utils.vaanii_calls import CALL_ENGINE_PROVIDER, vaanii_call_id, vaanii_status_raw
+from ..utils.vaanii_calls import (
+    CALL_ENGINE_PROVIDER,
+    finalize_vaanii_status,
+    vaanii_call_id,
+    vaanii_status_raw,
+)
 from .vaanii_client import VaaniiError, get_call, list_call_history
 
 logger = logging.getLogger(__name__)
@@ -60,7 +65,12 @@ async def _refresh_pending_rows(db, ingest: IngestFn, http: httpx.AsyncClient, s
             },
         ],
     }
-    rows = await db.call_history.find(query, {"_id": 0, "id": 1}).limit(_ROW_LIMIT).to_list(_ROW_LIMIT)
+    rows = (
+        await db.call_history.find(query, {"_id": 0, "id": 1, "created_at": 1})
+        .sort("created_at", 1)
+        .limit(_ROW_LIMIT)
+        .to_list(_ROW_LIMIT)
+    )
     updated = 0
     for row in rows:
         call_id = str(row.get("id") or "")
@@ -78,6 +88,7 @@ async def _refresh_pending_rows(db, ingest: IngestFn, http: httpx.AsyncClient, s
             else:
                 logger.warning("Vaanii reconcile fetch failed | call_id=%s | %s", call_id, e)
             continue
+        call = finalize_vaanii_status(call, created_at=_parse_dt(row.get("created_at")))
         if is_terminal_status(vaanii_status_raw(call)) and _applied(await ingest(db, call)):
             updated += 1
     return updated
