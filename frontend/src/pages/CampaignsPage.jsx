@@ -202,7 +202,7 @@ const CampaignsPage = () => {
     hasProcessingCsvUpload ||
     hasProcessingBulkPush;
 
-  const uploadProgress = (() => {
+  const activeUploadProgress = (() => {
     if (!activeUpload) return null;
     const syncing = activeUpload.phase === "syncing_to_calling" && activeUpload.syncTotal > 0;
     const total = syncing ? activeUpload.syncTotal : Number(activeUpload.rowCount || 0);
@@ -673,19 +673,19 @@ const CampaignsPage = () => {
                             ? "Syncing leads to calling engine…"
                             : "Importing leads from CSV — you can keep using the dashboard."}
                         </p>
-                        {uploadProgress ? (
+                        {activeUploadProgress ? (
                           <div className="space-y-1">
                             <div className="flex justify-between text-xs text-[#A3A3A3]">
                               <span>
-                                {uploadProgress.done.toLocaleString()} /{" "}
-                                {uploadProgress.total.toLocaleString()} {uploadProgress.unit}
+                                {activeUploadProgress.done.toLocaleString()} /{" "}
+                                {activeUploadProgress.total.toLocaleString()} {activeUploadProgress.unit}
                               </span>
-                              <span className="tabular-nums">{uploadProgress.percent}%</span>
+                              <span className="tabular-nums">{activeUploadProgress.percent}%</span>
                             </div>
                             <div className="h-1.5 w-full rounded-full bg-black/30 overflow-hidden">
                               <div
                                 className="h-full bg-[#C5A059] transition-all duration-300"
-                                style={{ width: `${uploadProgress.percent}%` }}
+                                style={{ width: `${activeUploadProgress.percent}%` }}
                               />
                             </div>
                           </div>
