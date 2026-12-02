@@ -54,7 +54,13 @@ def normalize_phone(phone: str) -> str:
 
     Handles +91 / 91 prefix and trunk 0 before 10-digit local numbers.
     """
-    digits = re.sub(r"\D", "", str(phone or ""))
+    text = str(phone or "").strip()
+    # Spreadsheet float artefacts: "9920544742.0" keeps its digits, while
+    # "9.19920544742E+11" has lost precision and cannot be trusted.
+    if re.search(r"\d[eE][+-]?\d", text):
+        return ""
+    text = re.sub(r"\.0+$", "", text)
+    digits = re.sub(r"\D", "", text)
     if not digits:
         return ""
     if len(digits) >= 12 and digits.startswith("91"):

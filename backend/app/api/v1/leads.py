@@ -32,6 +32,15 @@ from ...services.structured_ai_service import NOT_WORTHY_MESSAGE
 logger = logging.getLogger(__name__)
 
 
+def _read_upload_csv(content: bytes, encoding: Optional[str] = None) -> pd.DataFrame:
+    # Read every cell as text: with blank rows present, pandas would otherwise
+    # turn the mobile column into floats ("9920544742.0") and corrupt numbers.
+    df = pd.read_csv(io.BytesIO(content), dtype=str, keep_default_na=False, encoding=encoding)
+    df.columns = [str(c).strip() for c in df.columns]
+    df = df.apply(lambda col: col.str.strip())
+    return df[(df != "").any(axis=1)].reset_index(drop=True)
+
+
 def _call_timestamp(doc: dict) -> Any:
     return doc.get("started_at") or doc.get("created_at") or doc.get("call_date")
 
@@ -372,10 +381,10 @@ async def upload_leads(
 
     # ---- Parse with encoding fallback --------------------------------------
     try:
-        df = pd.read_csv(io.BytesIO(content))
+        df = _read_upload_csv(content)
     except UnicodeDecodeError:
         try:
-            df = pd.read_csv(io.BytesIO(content), encoding="latin-1")
+            df = _read_upload_csv(content, encoding="latin-1")
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Invalid CSV encoding: {e}")
     except pd.errors.EmptyDataError:
