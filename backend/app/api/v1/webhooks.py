@@ -12,6 +12,7 @@ from ...core.config import settings
 from ...core.database import get_db
 from ...services.vaanii_client import VaaniiError, fetch_call_audio, get_call
 from ...utils.vaanii_calls import (
+    engine_attendance_status,
     finalize_vaanii_status,
     normalize_vaanii_call,
     recording_signature,
@@ -865,18 +866,25 @@ async def ingest_vaanii_call(db, call: Dict[str, Any]) -> Dict[str, Any]:
 
             prev = await db.call_history.find_one(
                 {"id": call_sid},
-                {"_id": 0, "futwork_status": 1, "transcript": 1, "recording_url": 1},
+                {"_id": 0, "futwork_status": 1, "transcript": 1, "recording_url": 1, "disposition": 1},
             )
+            prev_disposition = str((prev or {}).get("disposition") or "")
             if prev and is_terminal_status(prev.get("futwork_status")):
                 same_status = prev.get("futwork_status") == normalized["status"]
                 nothing_new = (
                     (prev.get("transcript") or not normalized["transcript"])
                     and (prev.get("recording_url") or not normalized["telephonyData"]["recordingUrl"])
+                    and prev_disposition == normalized["disposition"]
                 )
                 if same_status and nothing_new:
                     return {"status": "ok", "call_sid": call_sid, "duplicate": True}
 
-            return await _process_calling_webhook(normalized, db)
+            result = await _process_calling_webhook(normalized, db)
+            # The shared processor never blanks a disposition, but a later analysis
+            # ("NO-RESPONSE", "BUSY", ...) must clear an earlier guess.
+            if prev_disposition and not normalized["disposition"] and engine_attendance_status(unwrap_vaanii_call(call)):
+                await db.call_history.update_one({"id": call_sid}, {"$unset": {"disposition": ""}})
+            return result
     finally:
         entry[1] -= 1
         if entry[1] <= 0:

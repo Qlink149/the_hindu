@@ -43,7 +43,9 @@ _FAILED_EVENTS = frozenset({"call.failed"})
 STALE_LIVE_CALL_AGE = timedelta(minutes=20)
 
 _ATTENDING_VALUES = frozenset({"attending", "will attend", "yes", "confirmed", "true"})
-_NOT_ATTENDING_VALUES = frozenset({"not attending", "not-attending", "will not attend", "no", "declined", "false"})
+_NOT_ATTENDING_VALUES = frozenset(
+    {"not attending", "will not attend", "no", "declined", "false", "not interested", "dnd", "do not call"}
+)
 _NOT_INTERESTED_LEVELS = frozenset({"not interested", "not-interested", "not_interested", "none"})
 
 
@@ -207,7 +209,39 @@ def _attendance_from_value(value: Any) -> str:
     return ""
 
 
+def engine_attendance_status(call: Dict[str, Any]) -> str:
+    """Raw attendance status from the engine's post-call analysis (e.g. "CONFIRMED", "NO-RESPONSE").
+
+    It is nested under custom_extraction_fields, so top-level key scans never see it."""
+    insights = call.get("ai_insights")
+    if not isinstance(insights, dict):
+        return ""
+    for section in (insights.get("custom_extraction_fields"), insights.get("ai_extraction_fields"), insights):
+        if not isinstance(section, dict):
+            continue
+        for key, value in section.items():
+            if "attend" in str(key).lower() and isinstance(value, str) and value.strip():
+                return value.strip()
+    return ""
+
+
+def disposition_from_attendance_status(status: str) -> str:
+    text = _norm(status).replace("-", " ")
+    if text in _ATTENDING_VALUES:
+        return "Attending"
+    if text in _NOT_ATTENDING_VALUES:
+        return "Not Attending"
+    return ""
+
+
 def extract_vaanii_disposition(call: Dict[str, Any]) -> str:
+    # The engine's own attendance verdict is authoritative; "NO-RESPONSE", "BUSY",
+    # "MAYBE" etc. deliberately map to no disposition instead of a summary guess.
+    if not _safe_int(call.get("duration_seconds") or call.get("duration")) and not vaanii_transcript(call):
+        return ""
+    attendance = engine_attendance_status(call)
+    if attendance:
+        return disposition_from_attendance_status(attendance)
     extracted = vaanii_extracted_data(call)
     direct = extract_bolna_disposition(extracted)
     if direct:
