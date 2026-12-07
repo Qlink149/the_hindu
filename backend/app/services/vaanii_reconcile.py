@@ -115,9 +115,14 @@ async def _sweep_recent_history(db, ingest: IngestFn, http: httpx.AsyncClient, s
                 continue
             seen.add(call_id)
             existing = await db.call_history.find_one(
-                {"id": call_id}, {"_id": 0, "futwork_status": 1, "transcript": 1}
+                {"id": call_id}, {"_id": 0, "futwork_status": 1, "transcript": 1, "duration": 1}
             )
-            if existing and is_terminal_status(existing.get("futwork_status")) and existing.get("transcript"):
+            if (
+                existing
+                and is_terminal_status(existing.get("futwork_status"))
+                and existing.get("transcript")
+                and int(existing.get("duration") or 0) == int(float(row.get("duration_seconds") or 0))
+            ):
                 continue
             try:
                 call = await get_call(call_id, client=http)

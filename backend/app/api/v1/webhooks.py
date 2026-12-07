@@ -866,15 +866,22 @@ async def ingest_vaanii_call(db, call: Dict[str, Any]) -> Dict[str, Any]:
 
             prev = await db.call_history.find_one(
                 {"id": call_sid},
-                {"_id": 0, "futwork_status": 1, "transcript": 1, "recording_url": 1, "disposition": 1},
+                {
+                    "_id": 0, "futwork_status": 1, "transcript": 1, "recording_url": 1,
+                    "disposition": 1, "duration": 1, "extracted_data": 1,
+                },
             )
             prev_disposition = str((prev or {}).get("disposition") or "")
             if prev and is_terminal_status(prev.get("futwork_status")):
                 same_status = prev.get("futwork_status") == normalized["status"]
+                # The engine's later "analysed" update revises duration and adds its analysis.
+                new_duration = normalized["telephonyData"]["duration"]
                 nothing_new = (
                     (prev.get("transcript") or not normalized["transcript"])
                     and (prev.get("recording_url") or not normalized["telephonyData"]["recordingUrl"])
                     and prev_disposition == normalized["disposition"]
+                    and (not new_duration or int(prev.get("duration") or 0) == new_duration)
+                    and (prev.get("extracted_data") or not normalized["extractedData"])
                 )
                 if same_status and nothing_new:
                     return {"status": "ok", "call_sid": call_sid, "duplicate": True}
